@@ -30,8 +30,9 @@ gcc-14 -std=c23 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -g ch02_lo
 ```
 
 ## Study References
+- ***Making Embedded Systems*** — Elecia White (Architecture patterns, hardware interfaces, and resource constraints)
+  - [*Making Embedded Systems* [Second Edition, 2024] — Reading Companion & Margin Notes](making-embedded-systems-2e-notes.md)
 
-* ***Making Embedded Systems*** — Elecia White (Architecture patterns, hardware interfaces, and resource constraints)
 * ***Beej's Guide to C Programming*** — Brian "Beej" Hall (Pointers, memory layout, and core language mechanics)
 * ***Modern C*** — Jens Gustedt (Modern C standards, type safety, and idiomatic C11–C23 design)
 
