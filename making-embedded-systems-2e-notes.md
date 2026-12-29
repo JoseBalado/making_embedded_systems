@@ -449,5 +449,329 @@ void RunFlashCheck(void)
     int errors = FlashTest(0x000FF000, sector_backup, sizeof(sector_backup));
     (void)errors;
 }
+```
+
+---
+
+## 1. Command Tables & Function Pointers
+Page 77-83
+
+### Bare-Metal C23 Command Table (Host-Based Prototype)
+Instead of writing long `if/else` or `switch` chains to parse incoming serial commands, a lookup table pairs each command string with a function pointer and help text. Using C23 `nullptr` and compile-time `sizeof` array bounds avoids fragile manual sentinel rows.
+
+```c
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct {
+    const char *name;
+    int (*execute)(void);
+    const char *help;
+} CommandEntry;
+
+static int CmdVersion(void);
+static int CmdFlashTest(void);
+static int CmdHelp(void);
+
+static const CommandEntry kCommands[] = {
+    { "ver",       CmdVersion,   "Display firmware version" },
+    { "flashTest", CmdFlashTest, "Run flash unit test" },
+    { "help",      CmdHelp,      "Print all available commands" },
+};
+
+static constexpr size_t kCommandCount = sizeof(kCommands) / sizeof(kCommands[0]);
+
+static int CmdVersion(void)
+{
+    printf("Firmware v1.0.0\n");
+    return 0;
+}
+
+static int CmdFlashTest(void)
+{
+    printf("Flash test: PASS\n");
+    return 0;
+}
+
+static int CmdHelp(void)
+{
+    for (size_t i = 0; i < kCommandCount; ++i) {
+        printf("%-12s - %s\n", kCommands[i].name, kCommands[i].help);
+    }
+    return 0;
+}
+
+int Command_Dispatch(const char *input)
+{
+    if (input == nullptr) {
+        return -1;
+    }
+
+    for (size_t i = 0; i < kCommandCount; ++i) {
+        if (strcmp(input, kCommands[i].name) == 0) {
+            return kCommands[i].execute();
+        }
+    }
+
+    printf("Unknown command: %s\n", input);
+    return -1;
+}
+```
+
+---
+
+### Zephyr RTOS Equivalent: Shell Subsystem (nRF54L15)
+
+In Zephyr, the Shell subsystem (CONFIG_SHELL=y in prj.conf) builds the command table at compile time using linker sections and macros, adding Tab-completion, command history, and --help automatically.
+
+```c
+#include <zephyr/kernel.h>
+#include <zephyr/shell/shell.h>
+
+static int cmd_test_sensor(const struct shell *sh, size_t argc, char **argv)
+{
+    ARG_UNUSED(argc);
+    ARG_UNUSED(argv);
+
+    shell_print(sh, "Running sensor bring-up test... PASS");
+    return 0;
+}
+
+static int cmd_test_led(const struct shell *sh, size_t argc, char **argv)
+{
+    ARG_UNUSED(argc);
+    ARG_UNUSED(argv);
+
+    shell_print(sh, "Running LED bring-up test... PASS");
+    return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(hw_test_cmds,
+    SHELL_CMD(sensor, NULL, "Run sensor check", cmd_test_sensor),
+    SHELL_CMD(led,    NULL, "Run LED check",    cmd_test_led),
+    SHELL_SUBCMD_SET_END
+);
+
+SHELL_CMD_REGISTER(test, &hw_test_cmds, "Hardware bring-up tests", NULL);
+```
+
+### Error-Handling Patterns in Embedded C & Zephyr
+
+Zephyr does not use C++-style exceptions. Instead, APIs return 0 (or a positive byte count) on success and negative POSIX <errno.h> codes (-EIO, -EINVAL, -ENOMEM, -ETIMEDOUT) on failure.
+
+#### Pattern A: Early Returns (Best when no cleanup is needed)
+
+Keeps the happy path unindented and handles errors immediately at the point of failure.
+
+```c
+int RunSequence_EarlyReturn(void)
+{
+    int err = FunctionSay();
+    if (err < 0) {
+        return err;
+    }
+
+    err = FunctionHello();
+    if (err < 0) {
+        return err;
+    }
+
+    return FunctionWorld();
+}
+```
+
+### Pattern B: goto cleanup (Idiomatic Zephyr / Linux style when releasing resources)
+
+Prevents leaking mutexes, locks, or powered-on peripherals when a middle step fails.
+
+```c
+int RunSequence_WithCleanup(void)
+{
+    int err = 0;
+
+    AcquireBusLock();
+
+    err = FunctionSay();
+    if (err < 0) {
+        goto cleanup;
+    }
+
+    err = FunctionHello();
+    if (err < 0) {
+        goto cleanup;
+    }
+
+    err = FunctionWorld();
+
+cleanup:
+    ReleaseBusLock();
+    return err;
+}
+```
+
+#### Pattern C: Single-Exit Guard Variable (MISRA-friendly / Making Embedded Systems style)
+
+Uses a shared err variable to skip subsequent steps without multiple return statements or goto.
+
+```c
+int RunSequence_SingleExit(void)
+{
+    int err = FunctionSay();
+
+    if (err == 0) {
+        err = FunctionHello();
+    }
+    if (err == 0) {
+        err = FunctionWorld();
+    }
+    if (err != 0) {
+        HandleErrorState(err);
+    }
+
+    return err;
+}
+```
 
 
+### Assertions in C23 vs. Zephyr
+
+Host C23 (Compile-Time & Runtime)
+
+• static_assert(...) checks struct layouts and constants at compile time with zero runtime cost.
+• assert(...) checks runtime invariants during host/sanitizer builds.
+
+```c
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct {
+    uint32_t header;
+    uint16_t payload;
+    uint16_t crc;
+} Packet;
+
+static_assert(sizeof(Packet) == 8, "Packet must be 8 bytes with no padding");
+
+void ParsePacket(const Packet *pkt)
+{
+    assert(pkt != nullptr);
+}
+```
+
+### Zephyr RTOS (CONFIG_ASSERT=y in prj.conf)
+
+Zephyr's __ASSERT() supports printf-style diagnostic messages and halts safely via k_fatal_halt() during development. When CONFIG_ASSERT=n in production, it compiles out completely.
+c
+#include <zephyr/sys/__assert.h>
+#include <stddef.h>
+#include <stdint.h>
+
+void process_sensor_buffer(const uint8_t *buf, size_t len)
+{
+    __ASSERT(buf != NULL, "Sensor buffer pointer cannot be NULL");
+    __ASSERT(len > 0 && len <= 64, "Invalid buffer length: %zu", len);
+}
+Use code with caution.
+
+### Zephyr Logging Subsystem (<zephyr/logging/log.h>)
+
+Unlike blocking printf() calls over UART, Zephyr's logger runs in deferred mode by default: calling LOG_INF() or LOG_ERR() pushes a compact binary record into a lock-free ring buffer in microseconds (making it safe inside ISRs), while a background thread formats and outputs the text later.
+
+`prj.conf`
+
+```c
+ini
+CONFIG_LOG=y
+CONFIG_LOG_DEFAULT_LEVEL=3
+Use code with caution.
+(Levels: 0 = Off, 1 = Error, 2 = Warning, 3 = Info, 4 = Debug)
+```
+
+`main.c`
+
+```c
+#include <errno.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+
+LOG_MODULE_REGISTER(sensor_app, LOG_LEVEL_DBG);
+
+int main(void)
+{
+    int err = -EIO;
+
+    LOG_DBG("Detailed trace message (compiled out if level < DBG)");
+    LOG_INF("nRF54L15 sensor module initialized");
+    LOG_WRN("Battery voltage approaching threshold");
+    LOG_ERR("I2C transaction failed with error: %d", err);
+
+    return 0;
+}
+```
+
+### Circular Buffers (Ring Buffers)
+
+A circular buffer is a fixed-size FIFO queue that wraps around from the end of an array back to index 0 using two indices (head for writing, tail for reading)—requiring zero heap allocation (malloc) and $O(1)$ constant-time operations.
+
+Key Embedded & Interview Concepts
+
+1. Full vs. Empty Ambiguity: Leaving one slot empty ((head + 1) % capacity == tail) distinguishes a full buffer from an empty buffer (head == tail) without sharing a mutable count variable between an ISR and the main loop.
+2. Power-of-Two Masking: When capacity is a power of two (e.g., 8, 64, 256), (index + 1) & (capacity - 1) replaces slow integer division (%) with a single-cycle bitwise AND.
+3. ISR Safety (<stdatomic.h>): In a Single-Producer (ISR) / Single-Consumer (main loop) setup, memory_order_release when updating head and memory_order_acquire when reading head prevents the compiler or CPU from reordering data writes after the index update. (In production Zephyr code, prefer <zephyr/sys/ring_buffer.h> or k_msgq.)
+
+C23 Lock-Free Single-Producer / Single-Consumer Example
+
+```c
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define RING_BUF_CAPACITY 8u
+static_assert((RING_BUF_CAPACITY & (RING_BUF_CAPACITY - 1u)) == 0u,
+              "Capacity must be a power of two");
+
+typedef struct {
+    uint8_t data[RING_BUF_CAPACITY];
+    atomic_size_t head; /* Modified only by producer (e.g., ISR) */
+    atomic_size_t tail; /* Modified only by consumer (e.g., main loop) */
+} RingBuffer;
+
+void RingBuf_Init(RingBuffer *rb)
+{
+    atomic_init(&rb->head, 0u);
+    atomic_init(&rb->tail, 0u);
+}
+
+bool RingBuf_Push(RingBuffer *rb, uint8_t byte)
+{
+    size_t head = atomic_load_explicit(&rb->head, memory_order_relaxed);
+    size_t next_head = (head + 1u) & (RING_BUF_CAPACITY - 1u);
+    size_t tail = atomic_load_explicit(&rb->tail, memory_order_acquire);
+
+    if (next_head == tail) {
+        return false; /* Buffer is full */
+    }
+
+    rb->data[head] = byte;
+    atomic_store_explicit(&rb->head, next_head, memory_order_release);
+    return true;
+}
+
+bool RingBuf_Pop(RingBuffer *rb, uint8_t *out_byte)
+{
+    size_t tail = atomic_load_explicit(&rb->tail, memory_order_relaxed);
+    size_t head = atomic_load_explicit(&rb->head, memory_order_acquire);
+
+    if (head == tail) {
+        return false; /* Buffer is empty */
+    }
+
+    *out_byte = rb->data[tail];
+    size_t next_tail = (tail + 1u) & (RING_BUF_CAPACITY - 1u);
+    atomic_store_explicit(&rb->tail, next_tail, memory_order_release);
+    return true;
+}
+```
