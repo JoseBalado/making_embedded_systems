@@ -4,3 +4,5 @@ UseTab: Never
 BreakBeforeBraces: Attach
 PointerAlignment: Left
 AlwaysBreakAfterReturnType: None
+QualifierAlignment: Right
+QualifierOrder: ['inline', 'static', 'type', 'const', 'volatile', 'restrict']
